@@ -9,11 +9,10 @@ public:
     void update(unsigned long now);
     void blank();
     void setBatteryVoltage(float voltage); // Set latest battery voltage
+    int estimateBatteryPercent(float voltage);
 
 private:
     float lastBatteryVoltage = 0.0;
-    int estimateBatteryPercent(float voltage);
-private:
     uint32_t lastUpdate = 0;
     uint32_t displayDuration = 0;
     bool isBlanked = false;

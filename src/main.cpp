@@ -1,14 +1,16 @@
 #include <esp_sleep.h>
 #include <driver/rtc_io.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+
+
+#include "secrets.h"
 
 
 #ifndef ESP_EXT1_WAKEUP_ANY_LOW
 #include <esp_sleep.h>
 #define ESP_EXT1_WAKEUP_ANY_LOW (esp_sleep_ext1_wakeup_mode_t)0
 #endif
-
-
-
 
 
 #include <Arduino.h>
@@ -19,6 +21,49 @@
 #include <BleKeyboard.h>
 #include <vector>
 #include "DisplayManager.h"
+
+
+bool wifiEnabled = false;
+bool wifiConnected = false;
+
+void connectWiFi() {
+    Serial.println("[WiFi] Connecting to SSID: " WIFI_SSID);
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    unsigned long startAttempt = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 5000) {
+        delay(100);
+        Serial.print("[WiFi] Status: ");
+        Serial.println(WiFi.status());
+    }
+    wifiConnected = (WiFi.status() == WL_CONNECTED);
+    if (wifiConnected) {
+        Serial.print("[WiFi] Connected! IP address: ");
+        Serial.println(WiFi.localIP());
+    } else {
+        Serial.println("[WiFi] Connection failed.");
+    }
+}
+
+void disconnectWiFi() {
+    Serial.println("[WiFi] Disconnecting WiFi.");
+    WiFi.disconnect(true);
+    wifiConnected = false;
+}
+
+void toggleWiFi() {
+    if (wifiEnabled) {
+        Serial.println("[WiFi] Toggling WiFi OFF");
+        disconnectWiFi();
+        wifiEnabled = false;
+    } else {
+        Serial.println("[WiFi] Toggling WiFi ON");
+        connectWiFi();
+        wifiEnabled = true;
+    }
+}
+
+
 
 
 #define I2C_SDA 21
@@ -63,27 +108,56 @@ void handleButtonUp(){
      //showWithBattery({"Up pressed"}, 1000); 
 }
 void handleButtonDown()  { 
-    resetSleepTimer(); 
-    Serial.println("DEBUG: Down pressed"); 
-    if (bleKeyboard.isConnected()) {
-        showWithBattery({"Connected"}, 2000);
-    } else {
-        showWithBattery({"Not connected"}, 2000);
-    }
-}
-void handleButtonCenter(){}
-void handleButtonRight()  {
     resetSleepTimer();
-    Serial.println("DEBUG: Right pressed");
-    if (bleKeyboard.isConnected()) {
-        bleKeyboard.press(KEY_RIGHT_ARROW);
-        delay(10);
-        bleKeyboard.release(KEY_RIGHT_ARROW);
-        showWithBattery({""}, 2000);
+    Serial.println("DEBUG: Down pressed");
+    toggleWiFi();
+    if (wifiEnabled) {
+        if (wifiConnected) {
+            showWithBattery({"WiFi Connected"}, 2000);
+        } else {
+            showWithBattery({"WiFi Connecting..."}, 2000);
+        }
     } else {
-        showWithBattery({"Not connected"}, 2000);
+        showWithBattery({"WiFi Off"}, 2000);
     }
 }
+
+String buildUrl(const char* path) {
+    String url = "http://";
+    url += TGT_IP__ADDRESS;
+    url += ":";
+    url += TGT_PORT;
+    url += "/";
+    url += path;
+    return url;
+}
+
+void httpGetAndDisplay(const char* path) {
+    if (wifiConnected) {
+        String url = buildUrl(path);
+        Serial.print("[HTTP] GET: ");
+        Serial.println(url);
+        HTTPClient http;
+        http.begin(url);
+        int httpCode = http.GET();
+        if (httpCode > 0) {
+            // Success: do not display anything
+        } else {
+            Serial.print("[HTTP] Error code: ");
+            Serial.println(httpCode);
+            Serial.print("[HTTP] Error reason: ");
+            Serial.println(http.errorToString(httpCode));
+            String errorMsg = String("Error: ") + http.errorToString(httpCode);
+            float vbat = readBatteryVoltage();
+            int percent = displayManager.estimateBatteryPercent(vbat);
+            showWithBattery({errorMsg}, 2000);
+        }
+        http.end();
+    } else {
+        showWithBattery({"WiFi Not Connected"}, 2000);
+    }
+}
+
 void handleButtonLeft() {
     resetSleepTimer();
     Serial.println("DEBUG: Left pressed");
@@ -92,9 +166,35 @@ void handleButtonLeft() {
         delay(10);
         bleKeyboard.release(KEY_LEFT_ARROW);
         showWithBattery({""}, 2000);
+    } else if (wifiConnected) {
+        httpGetAndDisplay(PATH_BACK);
     } else {
-        showWithBattery({"Not connected"}, 2000);
+        showWithBattery({"Connected"}, 2000);
     }
+}
+
+void handleButtonRight()  {
+    resetSleepTimer();
+    Serial.println("DEBUG: Right pressed");
+    if (bleKeyboard.isConnected()) {
+        bleKeyboard.press(KEY_RIGHT_ARROW);
+        delay(10);
+        bleKeyboard.release(KEY_RIGHT_ARROW);
+        showWithBattery({""}, 2000);
+    } else if (wifiConnected) {
+        httpGetAndDisplay(PATH_FORWARD);
+    } else {
+        showWithBattery({"Not Connected"}, 2000);
+    }
+}
+
+void handleButtonCenter() {
+    resetSleepTimer();
+    String bleStatus = bleKeyboard.isConnected() ? "BLE Connected" : "BLE Not Connected";
+    String wifiStatus = wifiConnected ? "WIFI Connected" : "WIFI Not Connected";
+    float vbat = readBatteryVoltage();
+    int percent = displayManager.estimateBatteryPercent(vbat);
+    showWithBattery({bleStatus, wifiStatus}, 3000);
 }
 
 // Battery voltage reading
@@ -150,6 +250,10 @@ void setup() {
     //NimBLEDevice::(ESP_LE_AUTH_REQ_SC_MITM); // Use legacy pairing for compatibility 
     bleKeyboard.begin();
     resetSleepTimer();
+
+    WiFi.mode(WIFI_OFF);
+    wifiEnabled = false;
+    wifiConnected = false;
 }
 
 unsigned long now = 0;
